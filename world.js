@@ -59,21 +59,52 @@ normal; vU=uv; vI=idx; gl_Position=projectionMatrix*viewMatrix*w;}`;
 let memo = null;                                       // places are rebuilt per level, their materials are not
 const mat = (fs, u, o) => { if (!memo) return fresh(fs, u, o); const k = fs + (o ? (o.vs || '') + (o.def || '') : ''); if (!memo.has(k)) memo.set(k, fresh(fs, u, o)); return memo.get(k); };
 const fresh = (fs, u = {}, o = {}) => new THREE.ShaderMaterial({
-  uniforms: { ...U, ...u }, vertexShader: o.vs || VS, side: THREE.DoubleSide, ...o.p,
+  uniforms: { ...U, ...u }, vertexShader: o.vs || VS, side: THREE.DoubleSide, forceSinglePass: true, ...o.p,
   fragmentShader: (o.def || '') + LIT + 'varying vec3 vP,vN; varying vec2 vU; varying float vI;\n' + fs
 });
 
 // ------------------------------------------------------------ geometry helpers
+// Preserve indexed source meshes and write each vertex only once. Avoid
+// spreading large arrays into function arguments on mobile JavaScript engines.
 function merge(list) {
-  const P = [], N = [], T = [], I = [];
-  for (let [g, m, idx] of list) {
-    g = g.index ? g.toNonIndexed() : g.clone(); if (m) g.applyMatrix4(m);
-    P.push(...g.attributes.position.array); N.push(...g.attributes.normal.array);
-    T.push(...(g.attributes.uv ? g.attributes.uv.array : new Float32Array(g.attributes.position.count * 2)));
-    for (let i = 0; i < g.attributes.position.count; i++) I.push(idx || 0);
+  let vertices = 0, count = 0;
+  for (const [g] of list) {
+    vertices += g.attributes.position.count;
+    count += g.index ? g.index.count : g.attributes.position.count;
   }
-  const o = new THREE.BufferGeometry(), a = (n, d, s) => o.setAttribute(n, new THREE.BufferAttribute(new Float32Array(d), s));
-  a('position', P, 3); a('normal', N, 3); a('uv', T, 2); a('idx', I, 1); return o;
+  const out = new THREE.BufferGeometry();
+  const attr = (name, size) => {
+    const a = new THREE.BufferAttribute(new Float32Array(vertices * size), size);
+    out.setAttribute(name, a); return a.array;
+  };
+  const positions = attr('position', 3), normals = attr('normal', 3);
+  const uv = attr('uv', 2), ids = attr('idx', 1);
+  const indices = vertices >= 65535 ? new Uint32Array(count) : new Uint16Array(count);
+  const matrix = new THREE.Matrix3(), v = new V3();
+  let base = 0, cursor = 0;
+  for (const [g, transform, id = 0] of list) {
+    const a = g.attributes, n = a.position.count;
+    if (transform) {
+      matrix.getNormalMatrix(transform);
+      for (let i = 0; i < n; i++) {
+        v.fromBufferAttribute(a.position, i).applyMatrix4(transform).toArray(positions, (base + i) * 3);
+        v.fromBufferAttribute(a.normal, i).applyNormalMatrix(matrix).toArray(normals, (base + i) * 3);
+      }
+    } else {
+      positions.set(a.position.array, base * 3); normals.set(a.normal.array, base * 3);
+    }
+    if (a.uv) uv.set(a.uv.array, base * 2);
+    ids.fill(id, base, base + n);
+    if (g.index) {
+      const src = g.index.array;
+      for (let i = 0; i < src.length; i++) indices[cursor++] = base + src[i];
+    } else {
+      for (let i = 0; i < n; i++) indices[cursor++] = base + i;
+    }
+    base += n;
+  }
+  out.setIndex(new THREE.BufferAttribute(indices, 1));
+  return out;
 }
 const at = (x, y, z, sx = 1, sy = sx, sz = sx, ry = 0, rx = 0, rz = 0) =>
   new THREE.Matrix4().compose(new V3(x, y, z), new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz)), new V3(sx, sy, sz));
@@ -81,26 +112,45 @@ const lathe = (pts, n = 20) => new THREE.LatheGeometry(pts.map(p => new V2(...p)
 const box = (w, h, d) => new THREE.BoxGeometry(w, h, d), cyl = (a, b, h, n = 12) => new THREE.CylinderGeometry(a, b, h, n);
 
 async function fetchBlob(u, onBytes) {
-  const r = await fetch(u); if (!r.ok) throw new Error(u); const p = [], rd = r.body.getReader();
-  for (;;) { const { done, value } = await rd.read(); if (done) return new Blob(p); p.push(value); onBytes(value.length); }
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timeout = setTimeout(() => controller?.abort(), 30000);
+  try {
+    const r = await fetch(u, controller ? { signal: controller.signal } : {});
+    if (!r.ok) throw new Error(u);
+    if (!r.body?.getReader) { const b = await r.blob(); onBytes(b.size); return b; }
+    const parts = [], reader = r.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return new Blob(parts, { type: r.headers.get('content-type') || '' });
+      parts.push(value); onBytes(value.length);
+    }
+  } finally { clearTimeout(timeout); }
 }
 export const loadSong = onBytes => fetchBlob('assets/cure-full.mp3', onBytes);
 export async function load(onBytes) {
   const tex = {}, names = ['man', 'man_n', 'woman', 'woman_n', 'crowd', 'crowd_n', 'marble', 'cobble', 'cobble_h', 'facade', 'facade_e', 'hall', 'hall_e'];
   const get = u => fetchBlob(u, onBytes);
-  const cut = JSON.parse(await (await get('assets/cut.json')).text());
-  await Promise.all(names.map(async n => {
-    const url = URL.createObjectURL(await get(`assets/${n}.webp`)), img = new Image(); img.src = url;
-    await new Promise((ok, no) => { img.onload = ok; img.onerror = no; });
+  const cutJob = get('assets/cut.json').then(b => b.text()).then(JSON.parse);
+  const [cut] = await Promise.all([cutJob, ...names.map(async n => {
+    const url = URL.createObjectURL(await get(`assets/${n}.webp`)), img = new Image();
+    try { await new Promise((ok, no) => { img.onload = ok; img.onerror = no; img.src = url; }); }
+    finally { URL.revokeObjectURL(url); }
     const t = tex[n] = new THREE.Texture(img); t.needsUpdate = true; t.anisotropy = 8;
     if (!/man|crowd/.test(n)) t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  }));
+  })]);
   return { tex, cut };
 }
 
 // ------------------------------------------------------------ world
 export function build(canvas, { tex, cut }) {
   const gl = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', alpha: false });
+  const gpu = gl.getContext();
+  const hdr = gl.extensions.has('EXT_color_buffer_float') || gl.extensions.has('EXT_color_buffer_half_float');
+  const mobile = matchMedia('(any-pointer: coarse)').matches || navigator.maxTouchPoints > 0;
+  const light = mobile || !hdr || (navigator.deviceMemory || 8) <= 4;
+  const samples = !light && gpu.getInternalformatParameter(gpu.RENDERBUFFER, gpu.RGBA16F, gpu.SAMPLES)?.includes(4) &&
+    gpu.getInternalformatParameter(gpu.RENDERBUFFER, gpu.DEPTH_COMPONENT24, gpu.SAMPLES)?.includes(4) ? 4 : 0;
+  if (light) for (const t of Object.values(tex)) t.anisotropy = 2;
   gl.autoClear = false; gl.outputColorSpace = THREE.LinearSRGBColorSpace;
   const scene = new THREE.Scene(), cam = new THREE.PerspectiveCamera(50, 1, .1, 400), above = new THREE.Group(), below = new THREE.Group();
   scene.add(above, below);
@@ -137,7 +187,7 @@ export function build(canvas, { tex, cut }) {
   const ground = new THREE.PlaneGeometry(90, 320, 1, 1); ground.rotateX(-Math.PI / 2); ground.translate(0, 0, -120);
   const refl = { value: null };
   const floor = add(ground, mat(`uniform sampler2D mar,cob,cobh,uRefl; uniform vec4 uPool[${POOLS}],uFeet[2];
-  vec3 rf(vec2 u,float sp){ vec3 c=vec3(0); float w=0.; for(int i=0;i<6;i++){ float q=(float(i)+h21(gl_FragCoord.xy+fract(uT)*37.))/6.-.40; float k=exp(-q*q*4.); c+=min(texture2D(uRefl,u+vec2(sin(float(i)*2.4)*sp*.18,q*sp)).rgb,vec3(5.))*k; w+=k; } return c/w; }
+  vec3 rf(vec2 u,float sp){ vec3 c=vec3(0); float w=0.; for(int i=0;i<${light ? 4 : 6};i++){ float q=(float(i)+h21(gl_FragCoord.xy+fract(uT)*37.))/${light ? 4 : 6}.-.40; float k=exp(-q*q*4.); c+=min(texture2D(uRefl,u+vec2(sin(float(i)*2.4)*sp*.18,q*sp)).rgb,vec3(5.))*k; w+=k; } return c/w; }
   void main(){ float s=-vP.z,x=vP.x,h=inHall(s),d=length(uCam-vP); vec3 V=(uCam-vP)/d; vec2 uv=gl_FragCoord.xy/uRes; vec3 N=vec3(0,1,0),al; float wet,sp; float ter=smoothstep(S_END-.1,S_END+.1,s);
     if(h>.5||ter>.5){ vec2 q=ter>.5?vec2(x,s)/1.1:vec2(x+s,x-s)/1.7; vec2 id=floor(q),g=abs(fract(q)-.5); float ck=mod(id.x+id.y,2.); vec3 m=texture2D(mar,vec2(x,s)*.19+h21(id)*3.).rgb; al=m*m*(ter>.5?vec3(.24,.21,.20):mix(vec3(.30,.33,.38),vec3(.060,.075,.10),ck)); float jn=smoothstep(.488,.497,max(g.x,g.y)); al*=1.-.6*jn;
       N=normalize(vec3((vn(vec2(x,s)*1.7)-.5)*.012,1.,(vn(vec2(x,s)*1.9+7.)-.5)*.012)); wet=ter>.5?.62:.75*(1.-jn*.7); sp=ter>.5?.16:.045;
@@ -164,6 +214,7 @@ export function build(canvas, { tex, cut }) {
     { vs: `attribute float ix; uniform vec4 uPool[${POOLS}]; varying vec2 vU; varying vec3 vP,vN; varying float vI,vW; void main(){ vec4 p=uPool[int(ix+.5)]; vU=uv; vI=0.; vN=vec3(0); vW=p.w; vP=vec3(p.x+position.x*p.z*1.02,position.y*4.2,-p.y); gl_Position=p.w<.004?vec4(2.,2.,2.,1.):projectionMatrix*viewMatrix*vec4(vP,1.); }`, p: addp }), 8);
 
   // ------------------------------------------------------------ one level's place
+  let updateCrowd = null;
   let place = null, list = [], cg = null, chunks = []; const cache = new Map();
   function stage(L) {
   if (place) for (const g of place) { g.parent.remove(g); g.traverse(o => { if (o.geometry) o.geometry.dispose(); if (o.isInstancedMesh) o.dispose(); }); }
@@ -292,8 +343,8 @@ export function build(canvas, { tex, cut }) {
 
   // ------------------------------------------------------------ the crowd
   const crowdUniform = { map: T('crowd'), nmap: T('crowd_n') };
-  list = L.people.slice().sort((a, b) => b.s - a.s); cg = null;
-  if (list.length) { cg = new THREE.InstancedBufferGeometry(); { const p = new THREE.PlaneGeometry(1, 1, 8, 20); cg.index = p.index; cg.attributes.uv = p.attributes.uv; cg.attributes.position = p.attributes.position; cg.instanceCount = list.length;
+  updateCrowd = null; list = L.people.slice().sort((a, b) => b.s - a.s); cg = null;
+  if (list.length) { cg = new THREE.InstancedBufferGeometry(); { const p = new THREE.PlaneGeometry(1, 1, light ? 5 : 8, light ? 14 : 20); cg.index = p.index; cg.attributes.uv = p.attributes.uv; cg.attributes.position = p.attributes.position; cg.instanceCount = list.length;
     const A = [], Bv = [], Mv = []; list.forEach((q, i) => { const h = ((i * 7919) % 997) / 997, v = i % 7 < 2 ? 0 : i % 7 < 4 ? 1 : i % 7 < 5 ? 2 : 3; A.push(q.x, q.s, .94 + h * .1, v); Bv.push(h, 0); Mv.push(q.off || 0, q.slope || 0); });
     cg.setAttribute('iM', new THREE.InstancedBufferAttribute(new Float32Array(Mv), 2));
     cg.setAttribute('iA', new THREE.InstancedBufferAttribute(new Float32Array(A), 4)); cg.setAttribute('iB', new THREE.InstancedBufferAttribute(new Float32Array(Bv), 2)); }
@@ -306,7 +357,38 @@ export function build(canvas, { tex, cut }) {
         float t=uT*(.5+iB.x*.4)+iB.x*40.; p.x+=sin(t)*.022*smoothstep(.1,1.5,p.y); p.x+=sin(t*1.7)*.008*smoothstep(1.2,1.7,p.y); p.y+=sin(t*2.1)*.004*smoothstep(.8,1.4,p.y);
         float dd=max(0.,iA.y+uPair.z),st=smoothstep(4.5,15.,dd),mv=min(1.,abs(iM.y)*6.+abs(iM.x)*step(.02,st)*step(st,.98)); float lg=smoothstep(.95,.3,p.y)*mv,ps=uT*7.+iB.x*9.; p.x+=sin(ps)*.07*lg*sign(p.x); p.y+=max(0.,sin(ps+(p.x>0.?0.:3.14)))*.05*lg*smoothstep(.5,.0,p.y)+abs(sin(ps))*.02*mv; float ox=iM.x*st+iM.y*dd;
         vF=1.25-smoothstep(-.15,1.5,-uPair.z-iA.y)*1.5-iB.y*1.5; vU=vec2((float(v)+uv.x)/4.,uv.y); vI=0.; vN=vec3(0,0,1); vP=vec3(iA.x+ox,0.,-iA.y)+p; gl_Position=vF<-.1?vec4(2.,2.,2.,1.):projectionMatrix*viewMatrix*vec4(vP,1.); }`, p: { transparent: true }, def: '#define LK .32\n' }), 10);
-  { const g = new THREE.InstancedBufferGeometry(), p = new THREE.PlaneGeometry(2, 2); p.rotateX(-Math.PI / 2); g.index = p.index; g.attributes.position = p.attributes.position; g.attributes.uv = p.attributes.uv; g.instanceCount = list.length; g.setAttribute('iA', cg.attributes.iA); g.setAttribute('iM', cg.attributes.iM); add(g, mat(`void main(){ float r=length(vU-.5)*2.; float k=smoothstep(1.,.0,r)*.75*(1.-smoothstep(.2,1.2,vP.z-uPair.z)); gl_FragColor=vec4(0.,0.,0.,k); }`, {}, { vs: `attribute vec4 iA; attribute vec2 iM; uniform vec3 uPair; varying vec3 vP,vN; varying vec2 vU; varying float vI; void main(){ float dd=max(0.,iA.y+uPair.z); vU=uv; vI=0.; vN=vec3(0); vP=vec3(iA.x+iM.x*smoothstep(4.5,15.,dd)+iM.y*dd+position.x*.46,.012,-iA.y+position.z*.34); gl_Position=projectionMatrix*viewMatrix*vec4(vP,1.); }`, p: { transparent: true, depthWrite: false } }), 5, dn_); }
+  { const g = new THREE.InstancedBufferGeometry(), p = new THREE.PlaneGeometry(2, 2); p.rotateX(-Math.PI / 2); g.index = p.index; g.attributes.position = p.attributes.position; g.attributes.uv = p.attributes.uv; g.instanceCount = list.length; g.setAttribute('iA', cg.attributes.iA); g.setAttribute('iM', cg.attributes.iM); add(g, mat(`void main(){ float r=length(vU-.5)*2.; float k=smoothstep(1.,.0,r)*.75*(1.-smoothstep(.2,1.2,vP.z-uPair.z)); gl_FragColor=vec4(0.,0.,0.,k); }`, {}, { vs: `attribute vec4 iA; attribute vec2 iM; uniform vec3 uPair; varying vec3 vP,vN; varying vec2 vU; varying float vI; void main(){ float dd=max(0.,iA.y+uPair.z); vU=uv; vI=0.; vN=vec3(0); vP=vec3(iA.x+iM.x*smoothstep(4.5,15.,dd)+iM.y*dd+position.x*.46,.012,-iA.y+position.z*.34); gl_Position=projectionMatrix*viewMatrix*vec4(vP,1.); }`, p: { transparent: true, depthWrite: false } }), 5, dn_);
+    const shadow = g;
+    const source = ['iA', 'iB', 'iM'].map(key => {
+      const attr = cg.attributes[key];
+      return { attr, data: attr.array.slice() };
+    });
+    let previousStart = -1, previousEnd = -1;
+    updateCrowd = (s, from, to) => {
+      const visibility = source[1].data;
+      if (from !== undefined) {
+        for (let i = 0; i < list.length; i++) {
+          const p = list[i];
+          visibility[i * 2 + 1] = p.r && p.s > from && p.s < to ? 1 : 0;
+        }
+        previousStart = -1;
+      }
+      // Descending distances. Fog hides the far edge of this window.
+      const firstAtMost = d => {
+        let lo = 0, hi = list.length;
+        while (lo < hi) { const mid = (lo + hi) >> 1; if (list[mid].s > d) lo = mid + 1; else hi = mid; }
+        return lo;
+      };
+      const start = firstAtMost(s + 125), end = firstAtMost(s - 2);
+      if (start === previousStart && end === previousEnd) return;
+      previousStart = start; previousEnd = end;
+      cg.instanceCount = shadow.instanceCount = end - start;
+      for (const { attr, data } of source) {
+        attr.array.set(data.subarray(start * attr.itemSize, end * attr.itemSize));
+        attr.needsUpdate = true;
+      }
+    };
+  }
   }
   memo = null; up_ = above; dn_ = below;
   }
@@ -329,7 +411,7 @@ export function build(canvas, { tex, cut }) {
     float e=pow(1.-clamp(N.z,0.,1.),1.7); float h=inHall(-vP.z); c+=mix(mix(vec3(.10,.17,.32),vec3(.15,.26,.46),h),vec3(2.2,1.,.4),uDawn*(1.-h))*e*(.6+.4*N.y)*.55; c+=WARM*e*uGlow*max(0.,-N.x*uSide)*.8;
     // cold spreads from outside in; the cure runs back out from the joined hand
     float q=length(vL-vec2(-uSide*.2,.82)); float fr=(1.-uCold)*1.5; float k=smoothstep(fr-.12,fr+.12,q)*step(.001,uCold); float fz=smoothstep(.55,.9,vn(vL*26.)*.6+vn(vL*70.)*.4);
-    c=mix(c,vec3(.10,.20,.36)*(lm*3.+.10)+vec3(.5,.75,1.1)*(e*.5+fz*.16),k*.88); c+=WARM*(.10+al*1.6)*exp(-pow((q-fr)/.05,2.))*step(.001,uCold)*step(uCold,.985);
+    c=mix(c,vec3(.10,.20,.36)*(lm*3.+.10)+vec3(.5,.75,1.1)*(e*.5+fz*.16),k*.88); c+=WARM*(.10+al*1.6)*exp(-pow(abs(q-fr)/.05,2.))*step(.001,uCold)*step(uCold,.985);
     gl_FragColor=vec4(fogged(c,vP),t.a); }`;
   function lead(key, side, hip, cx) {
     const d = cut[key], [W, H] = d.size, g = new THREE.PlaneGeometry(1, 1, 16, 44), sh = { uPhase: { value: 0 }, uAmp: { value: 0 }, uRun: { value: 0 }, uLean: { value: 0 }, uCold: { value: 0 }, uBase: { value: new V3() }, uSide: { value: side }, uHip: { value: hip }, uCx: { value: cx }, uHair: { value: key === 'woman' ? 1 : 0 }, map: T(key), nmap: T(key + '_n') };
@@ -359,9 +441,10 @@ export function build(canvas, { tex, cut }) {
     snow = new THREE.Points(g, mat(`varying float vB; void main(){ float r=length(gl_PointCoord-.5)*2.; float k=smoothstep(1.,.35,r); gl_FragColor=vec4(mix(vec3(.62,.72,.86),WARM*2.,clamp(uAvg*.3,0.,.45))*k*vB,0.); }`, {}, { vs: `uniform vec3 uCam; uniform float uT,uDrift; uniform vec2 uRes; varying vec3 vP,vN; varying vec2 vU; varying float vI,vB; void main(){ vec3 b=vec3(10.,6.5,19.); vec3 q=position*b; q.y-=uT*(.75+position.x*.6); q.x+=uDrift*(1.+position.z*.6)+sin(uT*1.1+position.y*30.)*.25; vec3 o=vec3(uCam.x-5.,0.,uCam.z-18.5); vP=o+mod(q-o,b); vN=vec3(0);vU=vec2(0);vI=0.; vec4 v=viewMatrix*vec4(vP,1.); float d=-v.z; gl_Position=projectionMatrix*v; float co=abs(1./d-1./6.)*5.; gl_PointSize=clamp((.030*(.5+position.z)/d+co*.012)*uRes.y,1.4,uRes.y*.035); vB=.50*smoothstep(.5,1.6,d)/(1.+co*3.); }`, p: addp })); snow.material.uniforms.uDrift = drift; snow.frustumCulled = false; snow.renderOrder = 54; above.add(snow); }
 
   // ------------------------------------------------------------ film pipeline
-  const rt = (o = {}) => new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false, ...o });
-  const main = rt({ depthBuffer: true, samples: 4 }); main.depthTexture = new THREE.DepthTexture(4, 4); main.depthTexture.type = THREE.UnsignedIntType;
-  const mir = rt({ depthBuffer: true }), dn = [0, 1, 2, 3, 4].map(() => rt()), up = [0, 1, 2, 3].map(() => rt()); refl.value = mir.texture;
+  const rt = (o = {}) => new THREE.WebGLRenderTarget(4, 4, { type: hdr ? THREE.HalfFloatType : THREE.UnsignedByteType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false, ...o });
+  const main = rt({ depthBuffer: true, samples }); main.depthTexture = new THREE.DepthTexture(4, 4); main.depthTexture.type = THREE.UnsignedIntType;
+  const levels = light ? 3 : 5;
+  const mir = rt({ depthBuffer: true }), dn = Array.from({ length: levels }, () => rt()), up = dn.slice(1).map(() => rt()); refl.value = mir.texture;
   const fsq = new THREE.Mesh(new THREE.PlaneGeometry(2, 2)), fscene = new THREE.Scene(), fcam = new THREE.Camera(); fsq.frustumCulled = false; fscene.add(fsq);
   const pm = (fs, u) => new THREE.ShaderMaterial({ uniforms: u, depthTest: false, depthWrite: false, vertexShader: 'varying vec2 v;void main(){v=uv;gl_Position=vec4(position.xy,0.,1.);}', fragmentShader: 'varying vec2 v;\n' + fs });
   const D = pm('uniform sampler2D a;uniform vec2 p;void main(){vec3 c=vec3(0);c+=min(texture2D(a,v).rgb,vec3(30.))*4.;for(int i=0;i<4;i++){vec2 o=vec2(i<2?-1.:1.,i%2==0?-1.:1.);c+=min(texture2D(a,v+o*p).rgb,vec3(30.));c+=min(texture2D(a,v+vec2(i<2?o.x*2.:0.,i<2?0.:o.x*2.*(i==2?1.:-1.))*p).rgb,vec3(30.))*.5;}gl_FragColor=vec4(c/10.,1.);}', { a: { value: null }, p: { value: new V2() } });
@@ -373,23 +456,23 @@ export function build(canvas, { tex, cut }) {
       vec3 c=vec3(texture2D(a,v+ca).r,texture2D(a,v).g,texture2D(a,v-ca).b); float z=texture2D(d,v).r; z=2.*nf.x*nf.y/(nf.y+nf.x-(2.*z-1.)*(nf.y-nf.x)); float co=clamp((z-13.)/26.,0.,1.)*uDof;
       vec3 b=mix(texture2D(b1,v).rgb,texture2D(b2,v).rgb,smoothstep(.4,1.,co)); c=mix(c,b,smoothstep(0.,.35,co)); vec3 g=texture2D(bl,v).rgb; c+=g*.013; c*=uExp*(1.+uFlash*3.); c+=vec3(1.,.72,.42)*uFlash*.5;
       c=aces(c); float l=dot(c,vec3(.2126,.7152,.0722)); c=mix(vec3(l),c,mix(.82,1.12,uWarm)*(1.-uHurt*.55)); c=mix(c,c*vec3(.86,.97,1.12)+vec3(0.,.006,.016),(1.-l)*mix(.9,.35,uWarm)); c=mix(c,c*vec3(1.05,1.,.92),l*uWarm);
-      c+=uHurt*vec3(.10,.22,.42)*smoothstep(.08,.42,r)*.9; c*=1.-smoothstep(.10,.62,r)*.62; c=pow(c,vec3(1./2.2)); c+=(h(v*vec2(913.,717.)+fract(t)*7.)-.5)*.030*(1.-l*.6); gl_FragColor=vec4(c*uFade,1.); }`, film);
+      c+=uHurt*vec3(.10,.22,.42)*smoothstep(.08,.42,r)*.9; c*=1.-smoothstep(.10,.62,r)*.62; c=pow(max(c,vec3(0.)),vec3(1./2.2)); c+=(h(v*vec2(913.,717.)+fract(t)*7.)-.5)*.030*(1.-l*.6); gl_FragColor=vec4(c*uFade,1.); }`, film);
   const pass = (m, t) => { fsq.material = m; gl.setRenderTarget(t); gl.render(fscene, fcam); };
   let W = 1, H = 1, scale = 1;
-  function size(w, h, q = scale) { scale = q; const dpr = Math.min(devicePixelRatio || 1, 2), k = Math.min(1, Math.sqrt(1.7e6 / (w * h * dpr * dpr))) * q; W = Math.max(2, Math.round(w * dpr * k)); H = Math.max(2, Math.round(h * dpr * k));
-    gl.setPixelRatio(1); gl.setSize(W, H, false); main.setSize(W, H); mir.setSize(W >> 1, H >> 1); dn.forEach((x, i) => x.setSize(Math.max(2, W >> (i + 1)), Math.max(2, H >> (i + 1)))); up.forEach((x, i) => x.setSize(Math.max(2, W >> (i + 1)), Math.max(2, H >> (i + 1)))); cam.aspect = w / h; film.asp.value = w / h; }
+  function size(w, h, q = scale) { scale = q; const dpr = Math.min(devicePixelRatio || 1, light ? 1.5 : 2), k = Math.min(1, Math.sqrt((light ? 8e5 : 1.7e6) / (w * h * dpr * dpr))) * q; W = Math.max(2, Math.round(w * dpr * k)); H = Math.max(2, Math.round(h * dpr * k));
+    if (canvas.width !== W || canvas.height !== H) gl.setSize(W, H, false); main.setSize(W, H); mir.setSize(W >> 1, H >> 1); dn.forEach((x, i) => x.setSize(Math.max(2, W >> (i + 1)), Math.max(2, H >> (i + 1)))); up.forEach((x, i) => x.setSize(Math.max(2, W >> (i + 1)), Math.max(2, H >> (i + 1)))); cam.aspect = w / h; film.asp.value = w / h; }
   const mcam = new THREE.PerspectiveCamera(); mcam.matrixAutoUpdate = false; mcam.matrixWorldAutoUpdate = false; const flip = new THREE.Matrix4().makeScale(1, -1, 1);
   function render() {
-    const S = -U.uPair.value.z; floor.position.z = -S; for (const [x, s] of chunks) x.visible = s < S + 165 && s + 48 > S - 14;
+    const S = -U.uPair.value.z; floor.position.z = -S; if (updateCrowd) updateCrowd(S); for (const [x, s] of chunks) x.visible = s < S + 165 && s + 48 > S - 14;
     rain.visible = U.uRain.value > .01; snow.visible = U.uSnow.value > .01; rain.geometry.instanceCount = Math.round(520 * U.uRain.value);
     cam.updateProjectionMatrix(); cam.updateMatrixWorld(); U.uCam.value.copy(cam.position);
     mcam.projectionMatrix.copy(cam.projectionMatrix); mcam.projectionMatrixInverse.copy(cam.projectionMatrixInverse); mcam.matrixWorldInverse.copy(cam.matrixWorldInverse).multiply(flip); mcam.matrixWorld.copy(mcam.matrixWorldInverse).invert();
     below.visible = false; U.uRes.value.set(W >> 1, H >> 1); gl.setRenderTarget(mir); gl.clear(); gl.render(scene, mcam); below.visible = true;
     U.uRes.value.set(W, H); gl.setRenderTarget(main); gl.clear(); gl.render(scene, cam);
     let s = main.texture; for (const x of dn) { D.uniforms.a.value = s; D.uniforms.p.value.set(1 / (x.width * 2), 1 / (x.height * 2)); pass(D, x); s = x.texture; }
-    for (let i = 3; i >= 0; i--) { const a = i === 3 ? dn[4] : up[i + 1]; Up.uniforms.a.value = a.texture; Up.uniforms.b.value = dn[i].texture; Up.uniforms.p.value.set(1 / a.width, 1 / a.height); pass(Up, up[i]); }
+    for (let i = up.length - 1; i >= 0; i--) { const a = i === up.length - 1 ? dn[levels - 1] : up[i + 1]; Up.uniforms.a.value = a.texture; Up.uniforms.b.value = dn[i].texture; Up.uniforms.p.value.set(1 / a.width, 1 / a.height); pass(Up, up[i]); }
     pass(C, null);
   }
-  const skip = (from, to) => { if (!cg) return; const b = cg.attributes.iB; list.forEach((q, i) => { if (q.r) b.array[i * 2 + 1] = q.s > from && q.s < to ? 1 : 0; }); b.needsUpdate = true; };
+  const skip = (from, to) => { if (updateCrowd) updateCrowd(-U.uPair.value.z, from, to); };
   return { drift, stage, gl, scene, cam, man, woman, thread: threadU, film, size, render, skip, get scale() { return scale; } };
 }

@@ -1,30 +1,65 @@
-import { load, loadSong, build, U, LS, LN, POOLS } from './world.js';
+import { bindControls } from './controls.js?v=2';
+import { load, loadSong, build, U, LS, LN, POOLS } from './world.js?v=2';
 import { B, T0, HITS, FULL, APART, CLOSE, LEVELS, make } from './track.js';
 
 const $ = i => document.getElementById(i), clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v)), mix = (a, b, k) => a + (b - a) * k;
 const ease = (a, b, v) => { const k = clamp((v - a) / (b - a)); return k * k * (3 - 2 * k); };
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
-const game = $('game'), show = (e, on) => $(e).classList.toggle('on', on), hide = (e, off) => $(e).classList.toggle('off', off);
+const game = $('game'), show = (e, on) => {
+  if (e === 'endUi') $(e).hidden = !on;
+  $(e).classList.toggle('on', on);
+}, hide = (e, off) => $(e).classList.toggle('off', off);
 let W, V = null, rows = [];                 // renderer, the level being played
 const dist = t => V.dist(t), speed = t => V.speed(t);
 
 // ------------------------------------------------------------ sound
 const A = { ctx: null, buf: null, src: null, t0: 0, off: 0, live: false, mute: false };
 function wake() {
-  if (!A.ctx) { const C = window.AudioContext || window.webkitAudioContext; if (!C) return; const c = A.ctx = new C();
-    A.out = c.createGain(); A.out.connect(c.destination); A.lp = c.createBiquadFilter(); A.lp.type = 'lowpass'; A.lp.frequency.value = 18000; A.lp.Q.value = .4; A.mus = c.createGain(); A.lp.connect(A.mus); A.mus.connect(A.out); }
-  if (A.ctx.state !== 'running') A.ctx.resume().catch(() => {});
+  if (A.disabled) return;
+  try {
+    if (!A.ctx) {
+      const C = window.AudioContext || window.webkitAudioContext;
+      if (!C) { A.disabled = true; return; }
+      const ctx = new C();
+      A.out = ctx.createGain(); A.out.connect(ctx.destination);
+      A.lp = ctx.createBiquadFilter(); A.lp.type = 'lowpass'; A.lp.frequency.value = 18000; A.lp.Q.value = .4;
+      A.mus = ctx.createGain(); A.lp.connect(A.mus); A.mus.connect(A.out);
+      A.ctx = ctx;
+      ctx.onstatechange = () => {
+        if (ctx.state === 'running' && mode === 'play' && !A.live && A.buf) playFrom(T);
+        else if (ctx.state !== 'running' && A.live && mode === 'play') pause(true);
+      };
+    }
+    if (A.ctx.state !== 'running') A.ctx.resume().catch(() => {});
+  } catch { A.disabled = true; }
 }
 const SONG = 5597472, nap = ms => new Promise(q => setTimeout(q, ms)); let got = 0;
-async function fetchSong() {                    // arrives while the title is up, decoded before it is needed
+let songJob = null;
+function fetchSong() {
+  if (songJob || A.buf) return;
   A.err = false; got = 0;
-  try {
-    const raw = await (await loadSong(n => { got += n; })).arrayBuffer(), spare = raw.slice(0), O = window.OfflineAudioContext || window.webkitOfflineAudioContext;
-    try { A.buf = await new O(2, 1, 48000).decodeAudioData(raw); } catch { while (!A.ctx) await nap(100); A.buf = await A.ctx.decodeAudioData(spare); }
-  } catch (e) { console.error(e); A.err = true; }
+  songJob = (async () => {
+    const blob = await loadSong(n => { got += n; });
+    const O = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    const decode = async ctx => {
+      const bytes = await blob.arrayBuffer();
+      return new Promise((ok, fail) => ctx.decodeAudioData(bytes, ok, fail));
+    };
+    // Keep the compressed Blob for a retry instead of duplicating it in memory.
+    if (O) {
+      try { A.buf = await decode(new O(2, 1, 44100)); } catch {}
+    }
+    if (!A.buf) {
+      while (!A.ctx && !A.disabled) await nap(100);
+      if (!A.ctx) throw new Error('Audio unavailable');
+      A.buf = await decode(A.ctx);
+    }
+    // A slow download can finish after silent play has already begun.
+    if (mode === 'play' && !A.live && !document.hidden) playFrom(T);
+  })().catch(() => { A.err = true; }).finally(() => { songJob = null; });
 }
 function playFrom(t) {
-  stop(); if (!A.buf || A.ctx.state !== 'running') return false;
+  stop(); if (!A.buf || !A.ctx || A.ctx.state !== 'running') return false;
   const c = A.ctx, s = A.src = c.createBufferSource(); s.buffer = A.buf; s.connect(A.lp);
   A.mus.gain.cancelScheduledValues(c.currentTime); A.mus.gain.setValueAtTime(t > .1 ? .0001 : 1, c.currentTime); A.mus.gain.exponentialRampToValueAtTime(1, c.currentTime + (V && t - V.a < .1 ? 1.4 : .35));
   s.start(0, Math.min(t, A.buf.duration - .01)); A.t0 = c.currentTime - t; A.live = true; return true;
@@ -55,55 +90,122 @@ let found = 0, handT = 0, moveT = 0, cures = 0, hurt = 0, shake = 0, flash = 0, 
 const lamp = new Float32Array(LN), keys = {};
 const near = () => sep < .46;
 
-function reset() { T = V.a; lastT = T; L = .5; c = cv = 0; sep = CLOSE; sv = 0; cold = [0, 0]; prevS = 0; next = 0; streak = found = handT = moveT = cures = 0; hurt = shake = flash = 0; darkHold = 0; steered = 0; lamp.fill(0); rows.forEach(r => { r.done = 0; }); W.skip(1, 0); }
+function reset() {
+  tableAt = k = lean = aim = 0;
+  W.drift.value = 0; W.thread.uJoin.value = 0; U.uGlow.value = .5;
+  $('dark').style.transition = ''; $('dark').style.setProperty('--k', 0);
+  for (const id of ['chapter','tip','hint']) show(id, false);
+  T = V.a; lastT = T; L = .5; c = cv = 0; sep = CLOSE; sv = 0; cold = [0, 0]; prevS = 0; next = 0; streak = found = handT = moveT = cures = 0; hurt = shake = flash = 0; darkHold = 0; steered = 0; lamp.fill(0); rows.forEach(r => { r.done = 0; }); W.skip(1, 0); }
 function enter(n) {                            // build the place, let it appear, then start the song
-  V = make(n); rows = V.rows; W.stage(V); reset(); fade = 0; step(1 / 60); W.render();
+  if (!V || V.n !== n) { V = make(n); rows = V.rows; W.stage(V); } reset(); fade = 0; step(1 / 60);
+  if (mode === 'load') W.film.uFade.value = 1;
+  W.render();
 }
 async function begin(n) {
-  mode = 'cue'; held = false; for (const e of ['title', 'end', 'dark', 'endUi', 'menu', 'pause']) show(e, false); hide('titleUi', true); hide('hud', true); $('wait').hidden = false; document.body.classList.remove('sel');
-  $('wait').textContent = 'One moment'; await nap(60); enter(n); if (A.err) fetchSong();
-  while (!A.buf && !A.err) { $('wait').textContent = got < SONG ? `Loading the song, ${Math.round(got / SONG * 100)}%` : 'One moment'; await nap(60); }
-  if (A.err) { $('wait').textContent = 'The song did not load, so this will play without sound.'; await nap(2200); }
-  $('wait').hidden = true; $('lvl').textContent = n === FULL ? 'Full song' : `Level ${n + 1}`; chap = ''; say(''); mode = 'play'; playFrom(T); hide('hud', false); hide('pz', false); game.focus({ preventScroll: true });
+  if (mode === 'cue') return;
+  stop(); clearInput(); mode = 'cue'; hide('pz', true); for (const e of ['title', 'end', 'dark', 'endUi', 'menu', 'pause']) show(e, false); hide('titleUi', true); hide('hud', true); $('wait').hidden = false; document.body.classList.remove('sel');
+  $('wait').textContent = 'One moment'; await nap(60);
+  try { enter(n); } catch (error) {
+    console.error(error); V = null; $('wait').hidden = true; menu();
+    $('menu').querySelector('p').textContent = 'This level could not load. Try again or choose another level.'; return;
+  }
+  if (A.err && !A.disabled) fetchSong();
+  const deadline = performance.now() + 15000;
+  while (!A.buf && !A.err && !A.disabled && performance.now() < deadline) { $('wait').textContent = got < SONG ? `Loading the song, ${Math.round(got / SONG * 100)}%` : 'One moment'; await nap(60); }
+  if (!A.buf || A.disabled) { $('wait').textContent = A.err || A.disabled ? 'Audio unavailable. Playing without music.' : 'Starting while the music loads.'; await nap(1300); }
+  $('wait').hidden = true; $('lvl').textContent = n === FULL ? 'Full song' : `Level ${n + 1}`; chap = ''; say(''); mode = 'play'; last = performance.now(); acc = cnt = 0;
+  hide('hud', false); hide('pz', false); game.focus({ preventScroll: true });
+  if (document.hidden || contextLost || interrupted) pause(true); else playFrom(T);
 }
 function menu() {
-  stop(); mode = 'menu'; for (const e of ['title', 'end', 'dark', 'endUi', 'pause']) show(e, false); hide('titleUi', true); hide('hud', true); hide('pz', true); show('menu', true); document.body.classList.add('sel');
+  stop(); clearInput(); mode = 'menu'; for (const e of ['title', 'end', 'dark', 'endUi', 'pause']) show(e, false); hide('titleUi', true); hide('hud', true); hide('pz', true); show('menu', true); document.body.classList.add('sel');
   LEVELS.forEach((d, i) => { const b = $('L' + i), o = open(i), s = lights(best[i], i); b.disabled = !o; b.className = 'card' + (o ? '' : ' shut') + (i === FULL ? ' wide' : o && !s ? ' now' : ''); b.querySelector('.st').innerHTML = o ? dots(s) : 'Locked'; b.setAttribute('aria-label', `${i === FULL ? '' : `Level ${i + 1}, `}${d.name}. ${o ? `${s} of 3 lights` : 'Locked'}`); });
   const n = LEVELS.findIndex((_, i) => i !== FULL && open(i) && !lights(best[i], i)), f = $('L' + (n < 0 ? 0 : n)); f.focus({ preventScroll: true }); if (n > 1) f.scrollIntoView({ block: 'center' }); else $('menu').scrollTop = 0;
 }
 const dots = n => '<i class="on"></i>'.repeat(n) + '<i></i>'.repeat(3 - n);
 function faint() { mode = 'faint'; darkHold = 0; stop(true); show('dark', true); say('Hold. They still have each other.'); hide('pz', true); }
 function relight() {
-  const t = Math.max(V.a, T - .25); mode = 'play'; T = t; L = .55; cold = [0, 0]; hurt = 0; flash = .7; cures++; W.skip(dist(t) - 3, dist(t + 1.25)); sfx.cure();
+  const t = T; mode = 'play'; L = .55; cold = [0, 0]; hurt = 0; flash = .7; cures++; W.skip(dist(t) - 3, dist(t + 1.25)); sfx.cure();
   rows.forEach(r => { if (r.t < t + 1.25 && !r.done) r.done = 3; }); prevS = dist(t); playFrom(t); show('dark', false); hide('pz', false); say('');
 }
 function finish() {
-  const i = V.n, n = lights(found, i), old = best[i], last = V.fin, whole = i === FULL, pct = Math.round(100 * handT / Math.max(moveT, 1)); mode = 'end'; endAt = performance.now();
+  const i = V.n, n = lights(found, i), old = best[i], last = V.fin, whole = i === FULL, pct = Math.round(100 * handT / Math.max(moveT, 1)); mode = 'end'; endAt = performance.now(); clearInput();
   if (found > old) { best[i] = found; save(); } if (!last) stop(.8);
   $('s1').textContent = `${found} of ${rows.length}`; $('s2').textContent = pct + '%'; $('s3').textContent = cures; $('stars').innerHTML = dots(n); $('stars').setAttribute('aria-label', `${n} of 3 lights`);
   const pass = whole || lights(best[i], i) > 0;
   $('endT').textContent = last && (n || whole) ? 'All they needed was each other.' : n === 3 ? 'Every step in the light.' : n ? `${V.name}, behind them.` : 'They need a little more light.';
   $('best').textContent = whole ? (old && found > old ? `New best. Last time it was ${old}.` : old ? `Best so far: ${Math.max(old, found)} lights` : 'You played the whole song.') : !n ? (pass ? 'You have already opened the next level.' : `Find ${Math.ceil(rows.length / 2)} lights to open the next level.`) : old && found > old ? `New best. Last time it was ${old}.` : old ? `Best so far: ${Math.max(old, found)} lights` : last ? 'You finished all ten levels.' : `Next: ${LEVELS[i + 1].name}`;
-  const go = $('go'), re = $('again'); go.hidden = !pass; go.textContent = last ? 'All levels' : 'Next level'; go.onclick = () => { wake(); last ? menu() : begin(i + 1); }; re.className = pass ? 'go quiet' : 'go'; re.onclick = () => { wake(); begin(i); };
+  const go = $('go'), re = $('again');
+  // Ignore a release or double tap carried over from the last obstacle.
+  const actions = [go, re, $('endMenu')];
+  for (const b of actions) b.disabled = true;
+  setTimeout(() => { if (mode === 'end') for (const b of actions) b.disabled = false; }, 450);
+  go.hidden = !pass; go.textContent = last ? 'All levels' : 'Next level'; go.onclick = () => { if (mode !== 'end') return; wake(); last ? menu() : begin(i + 1); }; re.className = pass ? 'go quiet' : 'go'; re.onclick = () => { if (mode !== 'end') return; wake(); begin(i); };
   $('end').classList.toggle('scene', !last); show('end', true); show('endUi', true); hide('hud', true); hide('pz', true); setTimeout(() => { if (mode === 'end') (pass ? go : re).focus({ preventScroll: true }); }, 900);
 }
-function pause(on) { if (on && mode === 'play') { mode = 'pause'; stop(); show('pause', true); held = false; $('resume').focus(); } else if (!on && mode === 'pause') { wake(); mode = 'play'; show('pause', false); playFrom(T); game.focus({ preventScroll: true }); } }
+function pause(on) {
+  if (on && mode === 'play') {
+    mode = 'pause'; clearInput(); stop(); show('pause', true); hide('pz', true); $('resume').focus();
+  } else if (!on && mode === 'pause' && !contextLost && !document.hidden) {
+    wake(); last = performance.now(); mode = 'play'; show('pause', false); hide('pz', false);
+    playFrom(T); game.focus({ preventScroll: true });
+  }
+}
 
-// ------------------------------------------------------------ input: one finger does everything
-function aimAt(e) { const r = game.getBoundingClientRect(), w = Math.min(r.width, r.height * .62); aim = clamp((e.clientX - r.left - r.width / 2) / (w / 2) * 1.75, -1.4, 1.4); }
-const isBtn = e => e.target.closest && e.target.closest('button');
+// ------------------------------------------------------------ input
+let finger = false, interrupted = false, contextLost = false;
+function aimAt(x) {
+  const r = game.getBoundingClientRect(), w = Math.max(1, Math.min(r.width, r.height * .62));
+  aim = clamp((x - r.left - r.width / 2) / (w / 2) * 1.75, -1.4, 1.4);
+}
 function press() { held = true; wake(); }
-function release() { held = false; wake(); if (mode === 'title' && joined) best.some(b => b) ? menu() : begin(0); }
-game.addEventListener('pointerdown', e => { if (isBtn(e) || !/title|play|faint/.test(mode)) return; e.preventDefault(); try { game.setPointerCapture(e.pointerId); } catch {} aimAt(e); press(); });
-game.addEventListener('pointermove', e => { if (held && !keys.Space) { const a = aim; aimAt(e); steered += Math.abs(aim - a); } });
-for (const n of ['pointerup', 'pointercancel']) game.addEventListener(n, e => { if (held && !keys.Space) release(); });
-game.addEventListener('touchend', wake); game.addEventListener('contextmenu', e => e.preventDefault());
-addEventListener('keydown', e => { if (e.target.closest('button') && (e.code === 'Space' || e.code === 'Enter')) return; if (e.code === 'Escape' || e.code === 'KeyP') return pause(mode === 'play'); if (mode === 'menu' && /^Arrow/.test(e.code)) { const i = LEVELS.findIndex((_, q) => $('L' + q) === document.activeElement), w = innerWidth >= 760 ? 5 : 2, n = i === FULL ? (/Down|Right/.test(e.code) ? 0 : FULL) : i < w && e.code === 'ArrowUp' ? FULL : i + ({ ArrowRight: 1, ArrowLeft: -1, ArrowDown: w, ArrowUp: -w })[e.code]; if ($('L' + n) && !$('L' + n).disabled) { e.preventDefault(); $('L' + n).focus(); } return; }
-  if (/play|faint|title/.test(mode) && /^(Space|Arrow)/.test(e.code)) { e.preventDefault(); if (e.code === 'Space' && !e.repeat && /title|play|faint/.test(mode)) { aim = 0; keys.Space = 1; press(); } keys[e.code] = 1; } });
+function release(cancelled = false) {
+  held = !!(finger || keys.Space);
+  if (held) return;
+  if (cancelled) { if (mode === 'title') clearInput(); return; }
+  wake();
+  if (mode === 'title' && joined) best.some(b => b) ? menu() : begin(0);
+}
+const resetPointer = bindControls(game, {
+  enabled: () => !contextLost && ['title', 'cue', 'play', 'faint'].includes(mode),
+  start(x) { finger = true; aimAt(x); press(); },
+  move(x) { const a = aim; aimAt(x); steered += Math.abs(aim - a); },
+  end(cancelled) { finger = false; release(cancelled); },
+  unlock: wake
+});
+function clearInput() {
+  resetPointer(); finger = held = false;
+  for (const q in keys) keys[q] = 0;
+  if (mode === 'title') {
+    joined = false; join = 0;
+    $('title').style.setProperty('--j', 0); $('titleUi').style.setProperty('--j', 0);
+    $('ask').textContent = 'Press and hold to bring them together';
+  }
+}
+function interrupt() {
+  clearInput();
+  if (mode === 'play') pause(true);
+  if (mode === 'end' && A.live) stop();
+}
+addEventListener('keydown', e => { if (e.target.closest?.('button') && (e.code === 'Space' || e.code === 'Enter')) return; if (e.code === 'Escape' || e.code === 'KeyP') return !e.repeat && pause(mode === 'play'); if (mode === 'menu' && /^Arrow/.test(e.code)) { const i = LEVELS.findIndex((_, q) => $('L' + q) === document.activeElement), w = innerWidth >= 760 ? 5 : 2, n = i === FULL ? (/Down|Right/.test(e.code) ? 0 : FULL) : i < w && e.code === 'ArrowUp' ? FULL : i + ({ ArrowRight: 1, ArrowLeft: -1, ArrowDown: w, ArrowUp: -w })[e.code]; if ($('L' + n) && !$('L' + n).disabled) { e.preventDefault(); $('L' + n).focus(); } return; }
+  if (/play|faint|title/.test(mode) && /^(Space|Arrow)/.test(e.code)) { e.preventDefault(); if (e.code === 'Space' && !e.repeat && /title|play|faint/.test(mode)) { if (!finger) aim = 0; keys.Space = 1; press(); } keys[e.code] = 1; } });
 addEventListener('keyup', e => { if (e.code === 'Space' && keys.Space) { keys.Space = 0; release(); } keys[e.code] = 0; });
-addEventListener('blur', () => { for (const q in keys) keys[q] = 0; held = false; });
-document.addEventListener('visibilitychange', () => { if (document.hidden) { if (mode === 'play') pause(true); else if (mode === 'faint') held = false; } });
-$('pz').onclick = () => pause(true); $('resume').onclick = () => pause(false); $('retry').onclick = () => { wake(); begin(V.n); }; $('toMenu').onclick = $('endMenu').onclick = () => { wake(); menu(); };
+addEventListener('blur', () => { interrupted = true; interrupt(); });
+addEventListener('focus', () => { interrupted = false; });
+addEventListener('pagehide', interrupt);
+document.addEventListener('visibilitychange', () => { if (document.hidden) interrupt(); });
+$('c').addEventListener('webglcontextlost', e => {
+  e.preventDefault(); contextLost = true; interrupt();
+  $('wait').hidden = false; $('wait').textContent = 'Restoring graphics…';
+  $('resume').disabled = true; $('retry').disabled = true;
+});
+$('c').addEventListener('webglcontextrestored', () => {
+  contextLost = false; $('resume').disabled = false; $('retry').disabled = false;
+  $('wait').hidden = mode !== 'cue'; last = performance.now();
+  if (W && V) { fit(); W.render(); }
+});
+$('pz').onclick = () => pause(true); $('resume').onclick = () => pause(false); $('retry').onclick = () => { if (mode !== 'pause' || contextLost) return; wake(); begin(V.n); }; $('toMenu').onclick = () => { if (mode === 'pause') menu(); };
+$('endMenu').onclick = () => { if (mode === 'end') menu(); };
 $('mute').onclick = () => { wake(); A.mute = !A.mute; if (A.out) A.out.gain.value = A.mute ? 0 : 1; $('waves').style.display = A.mute ? 'none' : ''; $('mute').setAttribute('aria-label', A.mute ? 'Unmute' : 'Mute'); game.focus({ preventScroll: true }); };
 
 // ------------------------------------------------------------ words
@@ -138,9 +240,16 @@ function rules(dt, S) {
 }
 
 // ------------------------------------------------------------ one frame
-function step(dt) {
+function step(dt, sync = true) {
   wt += dt;
-  if (mode === 'play') { T += dt; if (A.live && A.ctx.state === 'running') { const a = A.ctx.currentTime - A.t0, d = a - T; T += Math.abs(d) > .12 ? d : d * .12; } }
+  if (mode === 'play') {
+    const previous = T;
+    T += dt;
+    if (sync && A.live && A.ctx.state === 'running') {
+      const d = A.ctx.currentTime - A.t0 - T;
+      T = Math.max(previous, T + (Math.abs(d) > .12 ? d : d * .12));
+    }
+  }
   const S = dist(T), sp = speed(T), play = mode === 'play', t = T - V.a, left = V.stop - T, fin = V.fin, wnd = V.wind(T);
   // follow the finger
   if (keys.ArrowLeft || keys.ArrowRight) { const d = ((keys.ArrowRight ? 1 : 0) - (keys.ArrowLeft ? 1 : 0)) * dt * 3.4; aim = clamp(aim + d, -1.4, 1.4); steered += Math.abs(d); }
@@ -149,12 +258,12 @@ function step(dt) {
   [c, cv] = spring(c, cv, tx, 8.5); [sep, sv] = spring(sep, sv, ts, together ? 11 : 10);
   if (play) { rules(dt, S); prevS = S; if (mode === 'play') words(); if (T >= V.stop + .5) finish(); }
   lastT = T;
-  if (mode === 'title') { join = clamp(join + (held ? dt / .8 : -dt / .45)); if (join >= 1 && !joined) { joined = true; $('ask').textContent = 'Now let go to begin'; sfx.chime(0); } if (!held && join < 1 && !joined) $('ask').textContent = 'Press and hold to bring them together'; if (joined) join = 1; const j = join * join * (3 - 2 * join); $('title').style.setProperty('--j', j); $('titleUi').style.setProperty('--j', j); }
   if (mode === 'faint') { darkHold = clamp(darkHold + (held ? dt / 1.3 : -dt / .8)); $('dark').style.setProperty('--k', darkHold); if (darkHold >= 1) relight(); }
   const quiet = !!(play && V.quiet && T > V.quiet[0] && T < V.quiet[1] - .04); if (play) { if (quiet !== !!k) { k = quiet; show('dark', quiet); darkHold = 0; $('dark').style.transition = quiet ? '' : 'none'; } if (quiet) { darkHold = clamp(darkHold + (held ? dt / 1.5 : -dt / 2)); $('dark').style.setProperty('--k', darkHold); } }
 
   // the music closes in when they are apart and opens when they are together
-  if (A.ctx && A.lp) A.lp.frequency.setTargetAtTime(mode !== 'play' ? 18000 : hurt > .35 ? 520 : near() || t < 3 || left < 3 ? 18000 : 1500, A.ctx.currentTime, .09);
+  const cutoff = mode !== 'play' ? 18000 : hurt > .35 ? 520 : near() || t < 3 || left < 3 ? 18000 : 1500;
+  if (A.lp && cutoff !== A.cutoff) { A.cutoff = cutoff; A.lp.frequency.setTargetAtTime(cutoff, A.ctx.currentTime, .09); }
 
   // ---- light
   hurt = Math.max(0, hurt - dt * .9); shake = Math.max(0, shake - dt * 2.6); flash = Math.max(0, flash - dt * 1.7); fade = clamp(fade + dt * 1.2);
@@ -187,21 +296,54 @@ function step(dt) {
   $('lv').style.transform = `scaleX(${L.toFixed(3)})`; $('him').classList.toggle('cold', cold[0] > 0); $('her').classList.toggle('cold', cold[1] > 0);
 }
 
-$('grid').innerHTML = [FULL, ...LEVELS.keys()].slice(0, FULL + 1).map(i => [LEVELS[i], i]).map(([d, i]) => `<li${i === FULL ? ' class="wide"' : ''}><button type="button" id="L${i}" class="card"><img src="assets/level${i + 1}.webp" alt="" width="300" height="380"><span class="nm">${i === FULL ? '' : i + 1 + '. '}${d.name}${i === FULL ? '<small>All 3:53, through every place</small>' : ''}</span><span class="st"></span></button></li>`).join('');
-LEVELS.forEach((_, i) => { $('L' + i).onclick = () => { wake(); begin(i); }; });
+$('grid').innerHTML = [FULL, ...LEVELS.keys()].slice(0, FULL + 1).map(i => [LEVELS[i], i]).map(([d, i]) => `<li${i === FULL ? ' class="wide"' : ''}><button type="button" id="L${i}" class="card"><img loading="lazy" decoding="async" src="assets/level${i + 1}.webp" alt="" width="300" height="380"><span class="nm">${i === FULL ? '' : i + 1 + '. '}${d.name}${i === FULL ? '<small>All 3:53, through every place</small>' : ''}</span><span class="st"></span></button></li>`).join('');
+LEVELS.forEach((_, i) => { $('L' + i).onclick = () => { if (mode === 'menu') { wake(); begin(i); } }; });
 
 // ------------------------------------------------------------ loop, with quality that adapts to the device
 let last = 0, acc = 0, cnt = 0; const fit = () => W.size(game.clientWidth || 1, game.clientHeight || 1);
+function titleStep(dt) {
+  const before = join;
+  join = joined ? 1 : clamp(join + (held ? dt / .8 : -dt / .45));
+  if (join >= 1 && !joined) { joined = true; $('ask').textContent = 'Now let go to begin'; sfx.chime(0); }
+  if (before !== join) {
+    const j = join * join * (3 - 2 * join);
+    $('title').style.setProperty('--j', j); $('titleUi').style.setProperty('--j', j);
+  }
+}
 function frame(now) {
-  requestAnimationFrame(frame); const raw = (now - last) / 1000; last = now; const dt = Math.min(raw, .05); if (mode === 'pause' || mode === 'menu' || mode === 'cue') return;
-  step(dt); if (mode === 'end' && now - endAt > 1500 && V.fin) return; W.render();
-  if (raw < .2) { acc += raw; if (++cnt === 50) { const a = acc / cnt; acc = cnt = 0; if (a > .0215 && W.scale > .5) { W.size(game.clientWidth, game.clientHeight, Math.max(.5, W.scale * .85)); } } }
+  requestAnimationFrame(frame);
+  const raw = Math.max(0, (now - last) / 1000); last = now;
+  if (contextLost || document.hidden || ['pause','menu','cue'].includes(mode)) return;
+  // The title and recovery are CSS stills. Avoid drawing the 3D world behind them.
+  if (mode === 'title') { titleStep(Math.min(raw, .1)); return; }
+  if (mode === 'end' && now - endAt > 1500) return;
+  // Advance steering and collisions in small steps on slower displays.
+  // Read the music clock only on the final step, and draw once per frame.
+  const elapsed = Math.min(raw, .25), slices = Math.max(1, Math.ceil(elapsed / .05));
+  for (let i = 1; i <= slices; i++) step(elapsed / slices, i === slices);
+  if (mode === 'faint') return;
+  W.render();
+  if (mode !== 'play' || raw <= 0 || raw > .5) return;
+  acc += raw;
+  if (++cnt >= 30 || acc >= 1.2) {
+    const avg = acc / cnt; acc = cnt = 0;
+    if (avg > .023 && W.scale > .5) W.size(game.clientWidth || 1, game.clientHeight || 1, Math.max(.5, W.scale * (avg > .04 ? .75 : .87)));
+  }
 }
 (async () => {
   try {
     const TOTAL = 8.4e5; let n = 0; const d = await load(b => { n += b; $('pb').style.transform = `scaleX(${Math.min(1, n / TOTAL)})`; });
-    W = build($('c'), d); fit(); new ResizeObserver(() => { fit(); if (mode === 'pause') W.render(); }).observe(game); enter(0); mode = 'title'; fetchSong(); $('bar').style.visibility = 'hidden'; if (held) wake(); game.focus({ preventScroll: true });
-    if (location.hash === '#check') window.cure = { step, W, wake, begin, menu, enter(n) { enter(n); for (const e of ['title', 'menu', 'end', 'endUi', 'dark']) show(e, false); hide('titleUi', true); hide('hud', false); mode = 'play'; }, get V() { return V; }, best, get s() { return { mode, n: V.n, T, L, c, sep, cold, found, cures, next, held, live: A.live }; }, set(o) { if ('held' in o) held = o.held; if ('aim' in o) aim = o.aim; if ('T' in o) { T = o.T; prevS = dist(T); next = rows.findIndex(r => r.t > T); if (next < 0) next = rows.length; lastT = T; stop(); } if ('L' in o) L = o.L; if ('cold' in o) cold = o.cold; if ('mode' in o) mode = o.mode; }, get rows() { return rows; }, stopLoop() { requestAnimationFrame = () => 0; } };
+    W = build($('c'), d); fit();
+    const resize = () => {
+      if (contextLost || !game.clientWidth || !game.clientHeight) return;
+      fit(); if (V && ['pause','end','title','faint'].includes(mode)) W.render();
+    };
+    if (window.ResizeObserver) new ResizeObserver(resize).observe(game);
+    else addEventListener('resize', resize);
+    fetchSong(); enter(0); mode = 'title'; $('bar').style.visibility = 'hidden';
+    $('ask').textContent = 'Press and hold to bring them together';
+    game.focus({ preventScroll: true });
+    if (location.hash === '#check') window.cure = { frame, step: dt => mode === 'title' ? titleStep(dt) : step(dt), W, wake, begin, menu, enter(n) { enter(n); for (const e of ['title', 'menu', 'end', 'endUi', 'dark']) show(e, false); hide('titleUi', true); hide('hud', false); mode = 'play'; }, get V() { return V; }, best, get s() { return { mode, n: V.n, T, L, c, sep, cold, found, cures, next, held, live: A.live }; }, set(o) { if ('held' in o) held = o.held; if ('aim' in o) aim = o.aim; if ('T' in o) { T = o.T; prevS = dist(T); next = rows.findIndex(r => r.t > T); if (next < 0) next = rows.length; lastT = T; stop(); } if ('L' in o) L = o.L; if ('cold' in o) cold = o.cold; if ('mode' in o) mode = o.mode; }, get rows() { return rows; }, stopLoop() { requestAnimationFrame = () => 0; } };
     else requestAnimationFrame(t => { last = t; frame(t); });
-  } catch (e) { console.error(e); $('ask').textContent = 'The game could not start on this device. Try reloading, or open it in another browser.'; $('bar').style.visibility = 'hidden'; }
+  } catch (e) { console.error(e); $('ask').textContent = 'Cure needs WebGL 2 and WebP. Check your connection and graphics settings, then reload.'; $('bar').style.visibility = 'hidden'; }
 })();

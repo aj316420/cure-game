@@ -44,7 +44,31 @@ or
 python3 -m http.server 8000
 ```
 
-It needs a browser with WebGL 2.
+Use a browser with WebGL 2, JavaScript modules and WebP enabled. Sound starts after a user gesture. If audio takes too long to load, play starts silently and the music joins at the current position when ready.
+
+To update an existing installation, publish the contents of this folder together in the current game directory. Include `controls.js` and keep the `assets/` and `lib/` directories beside `index.html`. Refresh any cached copy of the HTML on the host. The saved progress key is unchanged.
+
+## Controls and performance update
+
+- Results buttons are removed from hit testing during play. Button handlers also check the current screen.
+- One active pointer controls each drag. The game handles cancelled input, lost capture, additional touches, keyboard overlap and a touch/mouse fallback.
+- Switching apps or losing graphics during play pauses the level. Continue resumes at the same song position after restoration. A full browser reload still returns to the title screen.
+- Retries reuse the current scenery. Indexed buffers preserve the original scenery triangles. The game draws nearby crowds and avoids continuous 3D rendering behind still screens.
+- Touch and lower-memory devices use fewer effects passes, a lower pixel budget and no multisampling. Desktop quality remains higher where supported. Fine detail can look softer on the lighter setting.
+
+## Checks
+
+Run these from the game directory using Node 24 or later. No packages are required.
+
+```sh
+node tests/game.mjs
+node tests/game.mjs --desktop
+node tests/game.mjs --legacy --ldr
+```
+
+These simulations use the game logic, input handlers and Three.js scene construction with stand-ins for browser events, audio and GPU calls. They check repeated holds, other fingers, cancellations, pause and resume, replay guards, a slow frame, all ten levels and the full song. They do not measure browser frame rate or verify physical touch hardware.
+
+For a phone check, use Safari and Chrome on the affected iPhone and a Chrome Android device. On Level 3, hold near the bottom, drag left and right, let go for a centre obstacle, and hold again in the same area. Repeat across the lower edge after completing a level. Confirm that play resumes without reopening results or restarting. Switch apps, return and choose Continue. Check landscape menus, sound and an intentional replay.
 
 ## Files
 
@@ -53,7 +77,8 @@ It needs a browser with WebGL 2.
 | `index.html` | Page, menus and styles |
 | `track.js` | Song timing, the levels and where everyone stands |
 | `world.js` | 3D places, characters, light, weather and the film look |
-| `game.js` | Controls, rules, sound and screens |
+| `game.js` | Game state, rules, keyboard, sound and screens |
+| `controls.js` | Pointer, touch and mouse input |
 | `assets/` | Song, characters, textures and level pictures |
 | `lib/` | [three.js](https://threejs.org) r170 (MIT licence) |
 

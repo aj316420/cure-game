@@ -6,19 +6,21 @@
 <meta name="claude:search" content="Cure is a ten-level cinematic music game for one finger, with a mode that plays the full song. You guide a couple, seen from behind, through a cold marble party, rainy lamplit streets, a blackout and a snowy bridge to a sunrise table for two. Hold to keep them hand in hand, slide to steer, let go to pass around the crowd. A rhythm runner and playable music video.">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Marcellus&family=Figtree:wght@400;500;600&display=swap">
+<link rel="modulepreload" href="lib/three.module.min.js">
+<link rel="modulepreload" href="world.js?v=2">
+<link rel="stylesheet" media="print" onload="this.media='all'" href="https://fonts.googleapis.com/css2?family=Marcellus&family=Figtree:wght@400;500;600&display=swap">
 <style>
 /* One night palette in every theme: marble blue for the world, lamp amber for the two of them. */
 :root{color-scheme:dark;--night:#05080f;--ice:#b9cbe6;--lamp:#ffc27a;--paper:#fff6ea}
 *{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
 html,body{height:100%;margin:0}
 body{background:var(--night);color:var(--paper);font:500 17px/1.45 Figtree,system-ui,sans-serif;overflow:hidden;overscroll-behavior:none;user-select:none;-webkit-user-select:none;touch-action:none}
-#game{position:fixed;inset:0;overflow:hidden;cursor:pointer;outline:none}
-canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+#game{position:fixed;inset:0;overflow:hidden;cursor:pointer;outline:none;-webkit-touch-callout:none}
+canvas{touch-action:none;position:absolute;inset:0;width:100%;height:100%;display:block}
 .still{position:absolute;inset:0;overflow:hidden;opacity:0;visibility:hidden;transition:opacity .5s,visibility 0s .5s;pointer-events:none}
 .still.on{opacity:1;visibility:visible;transition:opacity .5s}
 .wash{position:absolute;inset:-6%;background:center/cover;filter:blur(28px) brightness(.45)}
-.pic{position:absolute;left:50%;top:50%;height:max(100%,177.8vw);aspect-ratio:9/16;translate:-50% -50%}
+.pic{position:absolute;left:50%;top:50%;height:max(100%,177.8vw);aspect-ratio:9/16;transform:translate(-50%,-50%)}
 @media (min-aspect-ratio:9/16){.pic{height:100%}}
 .half{position:absolute;top:0;bottom:0;width:50.1%;background-size:200% 100%;background-image:url(assets/still_meet.webp)}
 .half::after{content:"";position:absolute;inset:0;background:#071126;opacity:calc(.62*(1 - var(--j)))}
@@ -31,7 +33,7 @@ canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
 #end .pic{background:url(assets/still_embrace.webp) center/cover;animation:drift 14s ease-out both}
 #end .wash{background-image:url(assets/still_embrace.webp)}
 #title .wash{background:none}
-@keyframes drift{from{scale:1.07}to{scale:1}}
+@keyframes drift{from{transform:translate(-50%,-50%) scale(1.07)}to{transform:translate(-50%,-50%)}}
 .ui{position:absolute;inset:0;padding:max(20px,env(safe-area-inset-top)) max(20px,env(safe-area-inset-right)) max(26px,env(safe-area-inset-bottom)) max(20px,env(safe-area-inset-left));pointer-events:none;display:flex;flex-direction:column;align-items:center;text-align:center}
 h1{font:400 clamp(64px,19vmin,132px)/1 Marcellus,Georgia,serif;margin:0;display:flex;letter-spacing:.06em;padding-left:.06em;text-shadow:0 2px 30px #05080f80}
 h1 span{display:block}
@@ -75,8 +77,14 @@ li.wide{grid-column:1/-1}.card.wide{aspect-ratio:auto;height:clamp(150px,24vw,21
 .row{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;pointer-events:auto}
 .go.quiet{background:#ffffff1f;color:var(--paper)}.go.quiet:hover{background:#ffffff33}.go[hidden]{display:none}
 body.sel #btns{display:none}
-#endUi{justify-content:flex-end;gap:16px;opacity:0;transition:opacity .8s .5s;padding-bottom:max(6vh,30px)}
-#endUi.on{opacity:1}
+#endUi{justify-content:flex-start;gap:16px;opacity:0;padding-bottom:max(6vh,30px)}
+/* Opacity alone leaves the row's buttons active under a player's thumb. */
+#endUi[hidden],#endUi:not(.on),#pz.off{display:none}
+#endUi.on{opacity:1;animation:results .45s ease-out both;pointer-events:auto;overflow-y:auto;touch-action:pan-y}
+#endUi>*,#pause>*{flex-shrink:0}
+#endUi #stars,#pause.on h2{margin-top:auto}
+#pause .row{margin-bottom:auto}
+@keyframes results{from{opacity:0}to{opacity:1}}
 #endUi h2{font:400 clamp(32px,8vmin,52px)/1.05 Marcellus,Georgia,serif;margin:0;max-width:14ch;text-wrap:balance}
 dl{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px 18px;margin:0;width:min(430px,100%)}
 dl{align-items:start}dl div{display:flex;flex-direction:column-reverse;justify-content:flex-end}
@@ -85,11 +93,15 @@ dt{font-size:14px;color:var(--ice);line-height:1.3}dd{margin:0;white-space:nowra
 .go{pointer-events:auto;border:0;border-radius:40px;min-height:52px;padding:0 26px;font:600 17px Figtree,system-ui,sans-serif;background:var(--lamp);color:#22130a;cursor:pointer}
 .go:hover{background:#ffd29c}
 #pause{position:absolute;inset:0;background:#05080fcc;display:none;flex-direction:column;align-items:center;justify-content:center;gap:22px;text-align:center;padding:24px}
-#pause.on{display:flex}
+#pause.on{display:flex;justify-content:flex-start;overflow-y:auto;touch-action:pan-y}
 #pause h2{font:400 40px/1 Marcellus,Georgia,serif;margin:0}#pause p{margin:0;max-width:34ch}
 @media (max-width:480px){#light{align-self:flex-start;gap:8px}#light u{width:29vw}}
-@media (max-height:520px){h1{font-size:56px}#titleUi{padding-bottom:18px;gap:4px}#endUi{gap:8px;padding-bottom:14px}#chapter{top:12%}}
-@media (prefers-reduced-motion:reduce){.pic{animation:none!important}}
+@media (max-height:520px){h1{font-size:56px}#titleUi{padding-bottom:18px;gap:4px}#endUi{gap:8px;padding-top:12px;padding-bottom:max(14px,env(safe-area-inset-bottom))}
+#endUi h2{font-size:26px;max-width:25ch}#pause{gap:12px;padding:14px 28px}
+#endUi .go,#pause .go{min-height:44px;padding:0 18px}
+#chapter{top:17%}#hint{bottom:max(12px,env(safe-area-inset-bottom))}}
+@media (max-width:360px){#light{gap:5px}#light u{width:24vw}#lvl{font-size:12px}#endUi .go{padding:0 14px}dd{font-size:22px}}
+@media (prefers-reduced-motion:reduce){.pic,#endUi.on{animation:none!important}}
 </style>
 </head>
 <body>
@@ -108,16 +120,17 @@ dt{font-size:14px;color:var(--ice);line-height:1.3}dd{margin:0;white-space:nowra
     <p id="ask">Loading</p><div id="bar"><i id="pb"></i></div>
   </div>
 
-  <div class="ui" id="endUi"><div class="dots" id="stars" role="img"></div><h2 id="endT">All they needed was each other.</h2>
+  <div class="ui" id="endUi" hidden><div class="dots" id="stars" role="img"></div><h2 id="endT">All they needed was each other.</h2>
     <dl><div><dt>Lights found</dt><dd id="s1">0</dd></div><div><dt>Hand in hand</dt><dd id="s2">0</dd></div><div><dt>Cured each other</dt><dd id="s3">0</dd></div></dl>
     <p id="best"></p><div class="row"><button class="go" id="go" type="button">Next level</button><button class="go quiet" id="again" type="button">Play again</button><button class="go quiet" id="endMenu" type="button">Levels</button></div></div>
 
   <section id="menu" aria-label="Levels"><div class="in"><h2>Cure</h2><p>Play the whole song, or take it level by level. Find half the lights in a level to open the next.</p><ol id="grid"></ol></div></section>
-  <div id="wait" hidden>One moment</div>
+  <div id="wait" role="status" hidden>One moment</div>
 
   <div id="btns"><button id="mute" type="button" aria-label="Mute"><svg viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path id="waves" d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a7.8 7.8 0 0 1 0 11"/></svg></button><button id="pz" type="button" aria-label="Pause" class="off"><svg viewBox="0 0 24 24"><path d="M8.5 5.5v13M15.5 5.5v13"/></svg></button></div>
   <div id="pause"><h2>Paused</h2><p>Hold to keep them hand in hand. Slide to steer. Let go to pass around people.</p><p>Keyboard: hold Space, steer with the arrow keys.</p><div class="row"><button class="go" id="resume" type="button">Continue</button><button class="go quiet" id="retry" type="button">Start again</button><button class="go quiet" id="toMenu" type="button">Levels</button></div></div>
 </main>
-<script type="module" src="game.js"></script>
+<script type="module" src="game.js?v=2" onerror="document.getElementById('ask').textContent='Game files could not load. Use a web server and reload the page.'"></script>
+<noscript>Enable JavaScript to play Cure.</noscript>
 </body>
 </html>
