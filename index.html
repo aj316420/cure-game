@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Cure</title>
+<meta name="claude:search" content="Cure is a ten-level cinematic music game for one finger, with a mode that plays the full song. You guide a couple, seen from behind, through a cold marble party, rainy lamplit streets, a blackout and a snowy bridge to a sunrise table for two. Hold to keep them hand in hand, slide to steer, let go to pass around the crowd. A rhythm runner and playable music video.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Marcellus&family=Figtree:wght@400;500;600&display=swap">
+<style>
+/* One night palette in every theme: marble blue for the world, lamp amber for the two of them. */
+:root{color-scheme:dark;--night:#05080f;--ice:#b9cbe6;--lamp:#ffc27a;--paper:#fff6ea}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0}
+body{background:var(--night);color:var(--paper);font:500 17px/1.45 Figtree,system-ui,sans-serif;overflow:hidden;overscroll-behavior:none;user-select:none;-webkit-user-select:none;touch-action:none}
+#game{position:fixed;inset:0;overflow:hidden;cursor:pointer;outline:none}
+canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.still{position:absolute;inset:0;overflow:hidden;opacity:0;visibility:hidden;transition:opacity .5s,visibility 0s .5s;pointer-events:none}
+.still.on{opacity:1;visibility:visible;transition:opacity .5s}
+.wash{position:absolute;inset:-6%;background:center/cover;filter:blur(28px) brightness(.45)}
+.pic{position:absolute;left:50%;top:50%;height:max(100%,177.8vw);aspect-ratio:9/16;translate:-50% -50%}
+@media (min-aspect-ratio:9/16){.pic{height:100%}}
+.half{position:absolute;top:0;bottom:0;width:50.1%;background-size:200% 100%;background-image:url(assets/still_meet.webp)}
+.half::after{content:"";position:absolute;inset:0;background:#071126;opacity:calc(.62*(1 - var(--j)))}
+.half.l{left:0;background-position:0 0;transform:translateX(calc((1 - var(--j))*-9%));-webkit-mask:linear-gradient(90deg,#000 calc(72% + 28%*var(--j)),transparent calc(99% + 40%*var(--j)));mask:linear-gradient(90deg,#000 calc(72% + 28%*var(--j)),transparent calc(99% + 40%*var(--j)))}
+.half.r{right:0;background-position:100% 0;transform:translateX(calc((1 - var(--j))*9%));-webkit-mask:linear-gradient(270deg,#000 calc(72% + 28%*var(--j)),transparent calc(99% + 40%*var(--j)));mask:linear-gradient(270deg,#000 calc(72% + 28%*var(--j)),transparent calc(99% + 40%*var(--j)))}
+.shade{position:absolute;inset:0;background:linear-gradient(#05080f00 45%,#05080fd9 88%)}
+#dark .pic{background:url(assets/still_dark.webp) center/cover;animation:drift 9s ease-out both;filter:brightness(calc(.55 + 1.5*var(--k))) saturate(calc(.6 + .6*var(--k)))}
+#dark .warm{position:absolute;inset:0;background:radial-gradient(60% 42% at 50% 40%,#ffb15e,transparent 72%);mix-blend-mode:soft-light;opacity:var(--k)}
+#dark .wash{background-image:url(assets/still_dark.webp)}
+#end .pic{background:url(assets/still_embrace.webp) center/cover;animation:drift 14s ease-out both}
+#end .wash{background-image:url(assets/still_embrace.webp)}
+#title .wash{background:none}
+@keyframes drift{from{scale:1.07}to{scale:1}}
+.ui{position:absolute;inset:0;padding:max(20px,env(safe-area-inset-top)) max(20px,env(safe-area-inset-right)) max(26px,env(safe-area-inset-bottom)) max(20px,env(safe-area-inset-left));pointer-events:none;display:flex;flex-direction:column;align-items:center;text-align:center}
+h1{font:400 clamp(64px,19vmin,132px)/1 Marcellus,Georgia,serif;margin:0;display:flex;letter-spacing:.06em;padding-left:.06em;text-shadow:0 2px 30px #05080f80}
+h1 span{display:block}
+h1 .a{transform:translateX(calc((1 - var(--j))*-.42em))}h1 .b{transform:translateX(calc((1 - var(--j))*.42em))}
+#titleUi{justify-content:flex-end;gap:10px;padding-bottom:max(9vh,40px);transition:opacity .5s}
+#titleUi p{margin:0;max-width:30ch;text-wrap:balance}
+#ask{font-size:19px;color:var(--lamp);min-height:1.5em}
+.off{opacity:0!important;pointer-events:none!important}
+#bar{width:min(220px,50vw);height:2px;background:#ffffff2e;position:relative;border-radius:2px}
+#bar i{position:absolute;inset:0;background:var(--lamp);transform-origin:left;transform:scaleX(0);border-radius:2px}
+#hud{transition:opacity .4s;justify-content:flex-start}
+#light{display:flex;align-items:center;gap:10px;margin-top:9px;height:26px}
+#light b{width:9px;height:9px;border-radius:50%;background:var(--paper);box-shadow:0 0 12px var(--lamp);transition:background .3s,box-shadow .3s}
+#light b.cold{background:#7fb0ff;box-shadow:0 0 12px #5a92ff}
+#light u{display:block;width:min(170px,38vw);height:3px;border-radius:3px;background:#ffffff2b;overflow:hidden}
+#light u i{display:block;height:100%;background:linear-gradient(90deg,var(--lamp),#ffe3bd,var(--lamp));transform:scaleX(.4)}
+#btns{position:absolute;top:max(14px,env(safe-area-inset-top));right:max(12px,env(safe-area-inset-right));display:flex;pointer-events:auto}
+#btns button,.icon{width:44px;height:44px;border:0;background:none;color:var(--paper);opacity:.8;cursor:pointer;padding:12px;border-radius:50%}
+#btns svg{width:20px;height:20px;display:block;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+button:focus-visible{outline:2px solid var(--lamp);outline-offset:2px}
+#chapter{position:absolute;top:17%;left:0;right:0;margin:0;padding:0 24px;font:400 clamp(26px,6.4vmin,46px)/1.12 Marcellus,Georgia,serif;text-shadow:0 2px 24px #05080fcc;opacity:0;transition:opacity .7s;text-wrap:balance}
+#hint{position:absolute;bottom:max(7%,34px);left:0;right:0;margin:0;padding:0 24px;font-size:19px;text-shadow:0 1px 14px #05080f,0 0 3px #05080f;opacity:0;transition:opacity .3s;text-wrap:balance}
+#hint.on,#chapter.on{opacity:1}
+#tip{position:absolute;top:calc(17% + clamp(34px,8.4vmin,60px));left:0;right:0;margin:0;padding:0 28px;font-size:18px;color:var(--lamp);text-shadow:0 1px 14px #05080f,0 0 3px #05080f;opacity:0;transition:opacity .7s;text-wrap:balance}#tip.on{opacity:1}
+#lvl{font-size:14px;color:var(--ice);margin-left:4px;white-space:nowrap}
+#wait{position:absolute;inset:0;background:var(--night);display:grid;place-items:center;font-size:17px;color:var(--ice)}#wait[hidden]{display:none}
+#end.scene .pic,#end.scene .wash{display:none}#end.scene .shade{background:linear-gradient(#05080f40,#05080f66 40%,#05080fe6 88%)}
+.dots,.st{display:inline-flex;gap:7px;align-items:center}.dots i,.st i{width:9px;height:9px;border-radius:50%;background:#ffffff38}.st i.on,.dots i.on{background:var(--lamp);box-shadow:0 0 10px #ffb15ecc}
+#stars{gap:14px;margin-bottom:-4px}#stars i{width:20px;height:20px}#stars i.on{box-shadow:0 0 24px #ffb15e}
+#menu{position:absolute;inset:0;background:#070c17;overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y;display:none;-webkit-overflow-scrolling:touch}#menu.on{display:block}
+#menu .in{max-width:1120px;margin:auto;padding:max(22px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(30px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
+#menu h2{font:400 clamp(38px,9vmin,60px)/1.05 Marcellus,Georgia,serif;margin:0 0 4px}#menu p{margin:0 0 20px;color:var(--ice);max-width:46ch;padding-right:20px}
+#grid{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+@media (min-width:760px){#grid{grid-template-columns:repeat(5,minmax(0,1fr));gap:14px}}
+.card{position:relative;display:block;width:100%;aspect-ratio:300/380;border:0;padding:0;border-radius:10px;overflow:hidden;background:#0d1526;color:var(--paper);cursor:pointer;text-align:left;font:inherit}
+.card img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transition:scale .5s}.card:not(:disabled):hover img{scale:1.04}
+.card::after{content:"";position:absolute;inset:0;background:linear-gradient(#05080f00 45%,#05080fe0 92%)}
+.card span{position:absolute;left:13px;z-index:1}.nm{bottom:34px;right:10px;font:400 19px/1.12 Marcellus,Georgia,serif}.st{bottom:14px;font-size:14px;line-height:1;color:var(--ice)}
+li.wide{grid-column:1/-1}.card.wide{aspect-ratio:auto;height:clamp(150px,24vw,210px)}.card.wide .nm{font-size:27px;bottom:38px}.card.wide small{display:block;font:500 15px/1.4 Figtree,system-ui,sans-serif;color:var(--ice);margin-top:3px}.card.wide::after{background:linear-gradient(90deg,#05080fd9,#05080f33 65%),linear-gradient(#05080f00 40%,#05080f99)}
+.card.now{box-shadow:0 0 0 2px var(--lamp)}.card.shut{cursor:default}.card.shut img{filter:grayscale(.75) brightness(.42)}.card.shut .nm{opacity:.72}
+.row{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;pointer-events:auto}
+.go.quiet{background:#ffffff1f;color:var(--paper)}.go.quiet:hover{background:#ffffff33}.go[hidden]{display:none}
+body.sel #btns{display:none}
+#endUi{justify-content:flex-end;gap:16px;opacity:0;transition:opacity .8s .5s;padding-bottom:max(6vh,30px)}
+#endUi.on{opacity:1}
+#endUi h2{font:400 clamp(32px,8vmin,52px)/1.05 Marcellus,Georgia,serif;margin:0;max-width:14ch;text-wrap:balance}
+dl{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px 18px;margin:0;width:min(430px,100%)}
+dl{align-items:start}dl div{display:flex;flex-direction:column-reverse;justify-content:flex-end}
+dt{font-size:14px;color:var(--ice);line-height:1.3}dd{margin:0;white-space:nowrap;font:400 clamp(26px,7.4vw,34px)/1.15 Marcellus,Georgia,serif;font-variant-numeric:lining-nums}
+#best{margin:0;font-size:15px;color:var(--ice);min-height:1.4em}
+.go{pointer-events:auto;border:0;border-radius:40px;min-height:52px;padding:0 26px;font:600 17px Figtree,system-ui,sans-serif;background:var(--lamp);color:#22130a;cursor:pointer}
+.go:hover{background:#ffd29c}
+#pause{position:absolute;inset:0;background:#05080fcc;display:none;flex-direction:column;align-items:center;justify-content:center;gap:22px;text-align:center;padding:24px}
+#pause.on{display:flex}
+#pause h2{font:400 40px/1 Marcellus,Georgia,serif;margin:0}#pause p{margin:0;max-width:34ch}
+@media (max-width:480px){#light{align-self:flex-start;gap:8px}#light u{width:29vw}}
+@media (max-height:520px){h1{font-size:56px}#titleUi{padding-bottom:18px;gap:4px}#endUi{gap:8px;padding-bottom:14px}#chapter{top:12%}}
+@media (prefers-reduced-motion:reduce){.pic{animation:none!important}}
+</style>
+</head>
+<body>
+<main id="game" tabindex="0" aria-label="Cure, a game in ten levels. Hold to keep the couple hand in hand, slide to steer, let go to pass around people.">
+  <canvas id="c"></canvas>
+  <div class="still on" id="title" style="--j:0"><div class="pic"><div class="half l"></div><div class="half r"></div></div><div class="shade"></div></div>
+  <div class="still" id="dark" style="--k:0"><div class="wash"></div><div class="pic"></div><div class="warm"></div></div>
+  <div class="still" id="end"><div class="wash"></div><div class="pic"></div><div class="shade"></div></div>
+
+  <div class="ui off" id="hud"><div id="light" role="img" aria-label="Their light"><b id="him"></b><u><i id="lv"></i></u><b id="her"></b><span id="lvl"></span></div>
+    <p id="chapter"></p><p id="tip"></p><p id="hint" role="status"></p></div>
+
+  <div class="ui" id="titleUi" style="--j:0">
+    <h1 aria-label="Cure"><span class="a" aria-hidden="true">Cu</span><span class="b" aria-hidden="true">re</span></h1>
+    <p>Everyone has turned away from them. The only light they have is each other.</p>
+    <p id="ask">Loading</p><div id="bar"><i id="pb"></i></div>
+  </div>
+
+  <div class="ui" id="endUi"><div class="dots" id="stars" role="img"></div><h2 id="endT">All they needed was each other.</h2>
+    <dl><div><dt>Lights found</dt><dd id="s1">0</dd></div><div><dt>Hand in hand</dt><dd id="s2">0</dd></div><div><dt>Cured each other</dt><dd id="s3">0</dd></div></dl>
+    <p id="best"></p><div class="row"><button class="go" id="go" type="button">Next level</button><button class="go quiet" id="again" type="button">Play again</button><button class="go quiet" id="endMenu" type="button">Levels</button></div></div>
+
+  <section id="menu" aria-label="Levels"><div class="in"><h2>Cure</h2><p>Play the whole song, or take it level by level. Find half the lights in a level to open the next.</p><ol id="grid"></ol></div></section>
+  <div id="wait" hidden>One moment</div>
+
+  <div id="btns"><button id="mute" type="button" aria-label="Mute"><svg viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path id="waves" d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a7.8 7.8 0 0 1 0 11"/></svg></button><button id="pz" type="button" aria-label="Pause" class="off"><svg viewBox="0 0 24 24"><path d="M8.5 5.5v13M15.5 5.5v13"/></svg></button></div>
+  <div id="pause"><h2>Paused</h2><p>Hold to keep them hand in hand. Slide to steer. Let go to pass around people.</p><p>Keyboard: hold Space, steer with the arrow keys.</p><div class="row"><button class="go" id="resume" type="button">Continue</button><button class="go quiet" id="retry" type="button">Start again</button><button class="go quiet" id="toMenu" type="button">Levels</button></div></div>
+</main>
+<script type="module" src="game.js"></script>
+</body>
+</html>
